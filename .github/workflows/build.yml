@@ -37,14 +37,14 @@ jobs:
   # Container build + push to GHCR
   # ------------------------------------------------------------------
   build:
+    # Imagem CUDA de vários GB: só à mão, para não gastar o SSD.
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 120
     runs-on: [self-hosted, Linux, X64, monstrinho]
     needs: test
     permissions:
       contents: read
       packages: write
-      # Required for github/codeql-action/upload-sarif (Trivy findings →
-      # GitHub Security tab).
-      security-events: write
       # Required by some attestation/provenance flows.
       id-token: write
       attestations: write
@@ -102,37 +102,8 @@ jobs:
           sbom: true
           provenance: mode=max
 
-      # ----------------------------------------------------------------
-      # Vulnerability scan (Trivy) — CRITICAL/HIGH only, ignore unfixed.
-      # Results uploaded to GitHub Security tab as SARIF.  Non-blocking:
-      # we surface findings without failing the build (upstream CUDA base
-      # images routinely carry known CVEs we can't patch ourselves).
-      # ----------------------------------------------------------------
-      - name: Trivy vulnerability scan
-        if: github.event_name != 'pull_request'
-        uses: aquasecurity/trivy-action@0.35.0
-        env:
-          # Authenticated pulls of the trivy-db from ghcr.io avoid public
-          # rate limits that occasionally fail CI.
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
-          format: sarif
-          output: trivy-results.sarif
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "0"
-
-      - name: Upload Trivy SARIF to GitHub Security
-        if: always() && github.event_name != 'pull_request' && hashFiles('trivy-results.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v3
-        with:
-          sarif_file: trivy-results.sarif
-          category: trivy-container
-
       # The CUDA/PyTorch image is multi-GB and this runner keeps its disk.
-      # Drop BuildKit cache, the scanned image, and dangling leftovers.
+      # Drop the built image and dangling leftovers; keep the build cache.
       - name: Free Docker disk
         if: always()
         run: |
@@ -141,6 +112,5 @@ jobs:
           if [ -n "$digest" ]; then
             docker image rm "${image}@${digest}" || true
           fi
-          docker builder prune --all --force
           docker image prune --force
           docker container prune --force
